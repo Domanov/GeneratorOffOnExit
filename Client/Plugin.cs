@@ -12,7 +12,7 @@ public class Plugin : BasePlugin
 {
     public const string Guid = "com.dmnv.generatoroffonexit";
     public const string Name = "Dmnv-GeneratorOffOnExit";
-    public const string Version = "1.0.0";
+    public const string Version = "2.0.0";
 
     internal static new ManualLogSource Log;
 
