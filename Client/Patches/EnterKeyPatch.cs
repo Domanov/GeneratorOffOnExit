@@ -2,7 +2,7 @@ using System.Reflection;
 using EFT.InputSystem;
 using EFT.UI;
 using HarmonyLib;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 
 namespace GeneratorOffOnExit.Client.Patches;
 
