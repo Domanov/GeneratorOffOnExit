@@ -1,34 +1,47 @@
+using System;
 using System.Linq;
 using System.Threading.Tasks;
 using Comfort.Common;
 using EFT;
 using EFT.Hideout;
 using EFT.UI;
-using SPT.Reflection.Utils;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
+using SPTushonka.Reflection.Utils;
 using UnityEngine;
 using UnityEngine.Events;
 using UnityEngine.UI;
+using static GeneratorOffOnExit.Client.Constants.GeneratorExit;
+using Object = UnityEngine.Object;
 
 namespace GeneratorOffOnExit.Client;
 
 internal static class GeneratorExit
 {
-    private const string ButtonText = "Turn off & exit (Enter)";
     private const int ToggleTimeoutMs = 5000;
 
     private static DefaultUIButton _button;
     private static MessageWindow _window;
     private static float _originalWidth = -1f;
 
-    internal static bool TurnOffRequested;
-    internal static bool TurningOff;
+    private static bool _turnOffRequested;
+    private static bool _turningOff;
 
-    public static bool IsExitDialog(string caption) =>
-        caption == "UI/leave_game_confirmation_caption".Localized((string)null);
-
-    public static bool PrepareDescription(ref string description)
+    public static bool PrepareDialog(string caption, ref string description, ref Il2CppSystem.Action acceptAction)
     {
-        string warning = "UI/Generator is working".Localized((string)null);
+        if (caption != LocaleKeyExitCaption.Localized((string)null) || !PrepareDescription(ref description))
+        {
+            return false;
+        }
+
+        _turnOffRequested = false;
+        Il2CppSystem.Action exit = acceptAction;
+        acceptAction = new Action(() => OnAccepted(exit));
+        return true;
+    }
+
+    private static bool PrepareDescription(ref string description)
+    {
+        string warning = LocaleKeyGeneratorWarning.Localized((string)null);
         if (description != null && description.Contains(warning))
         {
             return true;
@@ -39,28 +52,26 @@ internal static class GeneratorExit
             return false;
         }
 
-        description += "\n<color=\"red\">" + warning + "</color>";
+        description += $"\n<color=\"red\">{warning}</color>";
         return true;
     }
 
     public static void UpdateButton(MessageWindow window, bool visible)
     {
-        TurnOffRequested = false;
+        if (!visible && (_button == null || window != _window))
+        {
+            return;
+        }
 
         if (_button == null)
         {
-            if (!visible || window == null || window._acceptButton == null)
-            {
-                return;
-            }
-
             _button = CreateButton(window);
         }
 
         _button.gameObject.SetActive(visible);
         if (visible)
         {
-            _button.SetHeaderText(ButtonText, window._acceptButton.HeaderSize);
+            _button.SetHeaderText(LabelTurnOffAndExit, window._acceptButton.HeaderSize);
         }
 
         ResizeWindow(window, visible);
@@ -77,37 +88,42 @@ internal static class GeneratorExit
         return true;
     }
 
-    public static void OnAccept(object window)
+    private static async void OnAccepted(Il2CppSystem.Action exit)
     {
-        if (IsButtonActiveOn(window) && (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)))
+        if (_turningOff)
         {
-            TurnOffRequested = true;
+            return;
         }
+
+        // UI Fixes accepts dialogs on Enter by itself, without going through EnterKeyPatch.
+        if (_turnOffRequested || Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))
+        {
+            _turningOff = true;
+            try
+            {
+                await TurnOff();
+            }
+            catch (Exception exception)
+            {
+                Plugin.Log.LogError($"Turning the generator off failed, exiting anyway: {exception}");
+            }
+            finally
+            {
+                _turningOff = false;
+            }
+        }
+
+        exit.Invoke();
     }
 
-    public static async Task TurnOffThenExit(MainMenuShowOperation operation)
-    {
-        TurningOff = true;
-        try
-        {
-            await TurnOff();
-        }
-        finally
-        {
-            TurningOff = false;
-        }
-
-        await operation.FinishNarrate();
-    }
-
-    private static bool IsButtonActiveOn(object window) =>
-        _button != null && _window != null && ReferenceEquals(window, _window) && _button.gameObject.activeInHierarchy;
+    private static bool IsButtonActiveOn(BaseMessageWindow window) =>
+        _button != null && window == _window && _button.gameObject.activeInHierarchy;
 
     private static DefaultUIButton CreateButton(MessageWindow window)
     {
         DefaultUIButton accept = window._acceptButton;
         GameObject clone = Object.Instantiate(accept.gameObject, accept.transform.parent, false);
-        clone.name = "Dmnv-GeneratorOffOnExitButton";
+        clone.name = ObjectTurnOffButton;
         clone.transform.SetSiblingIndex(accept.transform.GetSiblingIndex());
 
         DefaultUIButton button = clone.GetComponent<DefaultUIButton>();
@@ -117,7 +133,7 @@ internal static class GeneratorExit
             button.OnClick.SetPersistentListenerState(i, UnityEventCallState.Off);
         }
 
-        button.OnClick.AddListener(Confirm);
+        button.OnClick.AddListener(new Action(Confirm));
         _window = window;
 
         return button;
@@ -125,18 +141,13 @@ internal static class GeneratorExit
 
     private static void Confirm()
     {
-        TurnOffRequested = true;
+        _turnOffRequested = true;
         _window.Accept();
     }
 
     private static void ResizeWindow(MessageWindow window, bool visible)
     {
-        RectTransform windowRect = window?.WindowTransform;
-        if (windowRect == null || _button == null)
-        {
-            return;
-        }
-
+        RectTransform windowRect = window.WindowTransform;
         if (_originalWidth < 0f)
         {
             _originalWidth = windowRect.sizeDelta.x;
@@ -145,7 +156,7 @@ internal static class GeneratorExit
         float width = _originalWidth;
         if (visible)
         {
-            var buttonRect = (RectTransform)_button.transform;
+            RectTransform buttonRect = _button.transform.Cast<RectTransform>();
             LayoutRebuilder.ForceRebuildLayoutImmediate(buttonRect);
             float extra = Mathf.Max(LayoutUtility.GetPreferredWidth(buttonRect), buttonRect.rect.width);
             var group = buttonRect.parent.GetComponent<HorizontalOrVerticalLayoutGroup>();
@@ -164,8 +175,8 @@ internal static class GeneratorExit
 
     private static bool IsGeneratorOnInProfile()
     {
-        AreaInfo[] areas = ClientAppUtils.GetMainApp()?.GetClientBackEndSession()?.Profile?.Hideout?.Areas;
-        return areas != null && areas.Any(a => (EAreaType)a.Type == EAreaType.Generator && a.Active);
+        Il2CppReferenceArray<AreaInfo> areas = ClientAppUtils.GetMainApp()?.GetClientBackEndSession()?.Profile?.Hideout?.Areas;
+        return areas != null && areas.Any(a => a.AreaType == EAreaType.Generator && a.Active);
     }
 
     private static async Task TurnOff()
@@ -178,15 +189,16 @@ internal static class GeneratorExit
         }
 
         var done = new TaskCompletionSource<bool>();
-        Callback previous = EftClientBackendSession.CG_Class1577.callback_3;
-        EftClientBackendSession.CG_Class1577.callback_3 = result => done.TrySetResult(result.Succeed);
+        // ToggleArea takes no callback of its own and reports to this cached one, so it is swapped only for the call.
+        Callback previous = EftClientBackendSession.__c.__9__166_0;
+        EftClientBackendSession.__c.__9__166_0 = new Action<IResult>(result => done.TrySetResult(result.Succeed));
         try
         {
             session.ToggleArea(EAreaType.Generator, false);
         }
         finally
         {
-            EftClientBackendSession.CG_Class1577.callback_3 = previous;
+            EftClientBackendSession.__c.__9__166_0 = previous;
         }
 
         Task finished = await Task.WhenAny(done.Task, Task.Delay(ToggleTimeoutMs));
@@ -202,7 +214,7 @@ internal static class GeneratorExit
             return;
         }
 
-        AreaInfo area = session.Profile?.Hideout?.Areas?.FirstOrDefault(a => (EAreaType)a.Type == EAreaType.Generator);
+        AreaInfo area = session.Profile?.Hideout?.Areas?.FirstOrDefault(a => a.AreaType == EAreaType.Generator);
         if (area != null)
         {
             area.Active = false;
